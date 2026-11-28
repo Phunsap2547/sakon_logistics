@@ -3,4 +3,5 @@ node_modules
 frontend/node_modules
 .env
 .env.local
-"@ | Set-Content -Path .gitignore -Encoding utf8
+"@ | Set-Content -Path .gitignore -Encoding utf8scripts/db.json
+scripts/seed-out/
