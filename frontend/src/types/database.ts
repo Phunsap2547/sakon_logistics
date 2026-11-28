@@ -1,122 +1,96 @@
 //frontend/src/types/database.ts
-export interface BusinessLine {
-  id: string;
-  name: string;
-  sort_order: number;
-  active: boolean;
-}
+export type ProductGroup = 'URC' | 'SWC' | 'น้ำ' | 'คลังสินค้า';
+
+export const PRODUCT_GROUPS: ProductGroup[] = ['URC', 'SWC', 'น้ำ', 'คลังสินค้า'];
 
 export interface Warehouse {
   id: string;
   name: string;
-  address: string | null;
+  address: string;
   lat: number;
   lng: number;
-  active: boolean;
 }
-
 export interface Vehicle {
   id: string;
   plate: string;
-  vehicle_type: string | null;
-  max_weight_kg: number;
-  width_m: number | null;
-  length_m: number | null;
-  height_m: number | null;
-  max_volume_m3: number | null;
-  active: boolean;
-  note: string | null;
-}
-
-export interface Product {
-  id: string;
-  sku: string | null;
   name: string;
-  business_line_id: string | null;
-  legacy_group: string | null;
-  weight_kg: number;
-  width_cm: number | null;
-  length_cm: number | null;
-  height_cm: number | null;
-  pack: string | null;
-  order_unit: string | null;
+  max_weight_kg: number;
+  width_cm: number;      // กว้างกระบะ/ตู้รถ (ซม.)
+  length_cm: number;     // ยาวกระบะ/ตู้รถ (ซม.)
+  height_cm: number;     // สูงกระบะ/ตู้รถ (ซม.)
+  max_volume_m3?: number; // เผื่อไว้คำนวณอัตโนมัติจาก กว้าง×ยาว×สูง
   active: boolean;
 }
 
 export interface Store {
   id: string;
-  code: string | null;
+  code?: string;
   name: string;
-  district: string | null;
-  address: string | null;
-  phone: string | null;
-  lat: number | null;
-  lng: number | null;
-  gps_estimated: boolean;
-  active: boolean;
-  blocked: boolean;
+  district?: string;
+  lat: number;
+  lng: number;
 }
 
-export interface StoreAccount {
+export interface Product {
   id: string;
-  store_id: string;
-  business_line_id: string | null;
-  customer_code: string;
+  sku: string;
+  name: string;
+  product_group: ProductGroup; // แยกกลุ่ม URC / SWC / น้ำ / คลังสินค้า
+  weight_kg: number;
+  width_cm: number;
+  length_cm: number;
+  height_cm: number;
+  pack?: string;               // เช่น "1 ลัง / 12 แพ็ค (รวม 288 ซอง)"
+  pieces_per_box?: number;     // จำนวนชิ้น/หน่วยย่อยต่อ 1 ลัง
 }
 
-export interface StoreAlias {
-  alias_norm: string;
-  alias_display: string | null;
-  store_id: string;
-}
-
-export interface PurchaseOrder {
-  id: string;
-  source: string;
-  source_ref: string | null;
-  store_id: string;
-  customer_name_raw: string | null;
-  order_date: string | null;
-  delivery_date: string | null;
-  status: string;
-  import_batch_id: string | null;
-  created_at: string;
-}
-
-export interface PoLine {
-  id: string;
-  purchase_order_id: string;
-  product_id: string;
-  qty: number;
-  unit_raw: string | null;
-  is_free: boolean;
-}
-
-export interface Trip {
+export interface OrderItem {
   id: string;
   delivery_date: string;
-  vehicle_id: string;
-  warehouse_id: string | null;
-  status: string;
-  total_weight_kg: number | null;
-  total_volume_m3: number | null;
-  total_km: number | null;
-  created_at: string;
+  store_id: string;
+  product_id: string;
+  total_pieces: number;        // เก็บเป็นจำนวนชิ้น/หน่วยย่อยรวม เพื่อแปลงเป็น กี่ลัง กี่ชิ้น ได้แม่นยำ
+  invoice_no?: string;
+}
+
+export interface FormattedQty {
+  boxes: number;
+  loosePieces: number;
+  totalPieces: number;
+  equivalentBoxes: number;
+  unitLabel: string;
+  ppb: number;
+  formatted: string;
+}
+
+export interface TripOrderLine extends OrderItem {
+  product: Product;
+  group: ProductGroup;
+  qtyDetail: FormattedQty;
+  weightKg: number;
+  volumeM3: number;
 }
 
 export interface TripStop {
-  id: string;
-  trip_id: string;
-  stop_order: number;
-  store_id: string;
-  weight_kg: number | null;
-  volume_m3: number | null;
+  store: Store;
+  items: TripOrderLine[];
+  totalWeightKg: number;
+  totalVolumeM3: number;
 }
 
-export interface TripStopLine {
-  id: string;
-  trip_stop_id: string;
-  po_line_id: string | null;
-  product_id: string;
-  qty: number;
+export interface AllocatedTrip {
+  roundNo: number;
+  vehicle: Vehicle;
+  maxW: number;
+  maxV: number;
+  stops: TripStop[];
+  usedWeightKg: number;
+  usedVolumeM3: number;
+}
+
+export interface AllocationOptions {
+  strategy: 'geo_cluster' | 'heavy_first';
+  safetyWeightPct: number;
+  safetyVolumePct: number;
+  useVolumeLimit: boolean;
 }

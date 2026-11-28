@@ -1,156 +1,651 @@
-//ไฟล์สุดท้าย: เชื่อมทั้ง 3 หน้าเข้าด้วยกันใน frontend/src/App.tsx
-import { useCallback, useEffect, useState } from 'react';
+// //ไฟล์สุดท้าย: เชื่อมทั้ง 3 หน้าเข้าด้วยกันใน frontend/src/App.tsx
+// import React, { useEffect, useMemo, useState } from 'react';
+// import { supabase } from './lib/supabase';
+// import { DispatchPage } from './pages/DispatchPage';
+// import { ImportOrdersPage } from './pages/ImportOrdersPage';
+// import { MasterDataPage } from './pages/MasterDataPage';
+// import type { OrderItem, Product, Store, Vehicle, Warehouse } from './types/database';
+// import { allocateTripsCombinedGroups } from './utils/routeOptimizer';
+
+// export function App() {
+//   const [activeTab, setActiveTab] = useState<'orders' | 'dispatch' | 'master'>('orders');
+//   const [deliveryDate, setDeliveryDate] = useState<string>(
+//     new Date().toISOString().split('T')[0]
+//   );
+//   const [dispatchTripIdx, setDispatchTripIdx] = useState<number>(0);
+
+//   const [warehouses, setWarehouses] = useState<Warehouse[]>([
+//     {
+//       id: 'WH-01',
+//       name: 'โกดังวสันต์มาร์เก็ตติ้ง สกลนคร',
+//       address: 'จ.สกลนคร',
+//       lat: 17.1546,
+//       lng: 104.1462,
+//     },
+//   ]);
+//   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+//   const [stores, setStores] = useState<Store[]>([]);
+//   const [products, setProducts] = useState<Product[]>([]);
+//   const [orders, setOrders] = useState<OrderItem[]>([]);
+
+//   // โหลดข้อมูลตั้งต้นจาก Supabase (ถ้าเชื่อมต่อแล้ว)
+//   useEffect(() => {
+//     async function fetchInitialData() {
+//       if (!supabase) return;
+//       const [whRes, vRes, sRes, pRes] = await Promise.all([
+//         supabase.from('warehouses').select('*'),
+//         supabase.from('vehicles').select('*'),
+//         supabase.from('stores').select('*'),
+//         supabase.from('products').select('*'),
+//       ]);
+//       if (whRes.data?.length) setWarehouses(whRes.data);
+//       if (vRes.data?.length) setVehicles(vRes.data);
+//       if (sRes.data?.length) setStores(sRes.data);
+//       if (pRes.data?.length) setProducts(pRes.data);
+//     }
+//     fetchInitialData();
+//   }, []);
+
+//   const dayOrders = useMemo(
+//     () => orders.filter((o) => o.delivery_date === deliveryDate),
+//     [orders, deliveryDate]
+//   );
+
+//   const trips = useMemo(
+//     () =>
+//       allocateTripsCombinedGroups(dayOrders, stores, products, vehicles, warehouses[0], {
+//         strategy: 'geo_cluster',
+//         safetyWeightPct: 95,
+//         safetyVolumePct: 90,
+//         useVolumeLimit: false,
+//       }),
+//     [dayOrders, stores, products, vehicles, warehouses]
+//   );
+
+//   const handleAddOrder = (
+//     storeId: string,
+//     productId: string,
+//     totalPieces: number,
+//     invoiceNo?: string
+//   ) => {
+//     setOrders((prev) => {
+//       const idx = prev.findIndex(
+//         (o) =>
+//           o.delivery_date === deliveryDate &&
+//           o.store_id === storeId &&
+//           o.product_id === productId
+//       );
+//       if (idx > -1) {
+//         const next = [...prev];
+//         next[idx] = { ...next[idx], total_pieces: next[idx].total_pieces + totalPieces };
+//         return next;
+//       }
+//       return [
+//         ...prev,
+//         {
+//           id: `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+//           delivery_date: deliveryDate,
+//           store_id: storeId,
+//           product_id: productId,
+//           total_pieces: totalPieces,
+//           invoice_no: invoiceNo,
+//         },
+//       ];
+//     });
+//   };
+
+//   return (
+//     <div className="min-h-screen bg-slate-50 text-slate-900">
+//       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
+//         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+//           <div>
+//             <h1 className="text-lg font-bold text-slate-900">
+//               ระบบจัดรถ เส้นทาง และกระจายสินค้า (สกลนคร)
+//             </h1>
+//             <p className="text-xs text-slate-500">
+//               แยกกลุ่มเบิกของ (URC / SWC / น้ำ / คลังสินค้า) • จัดรถรวมทุกกลุ่ม
+//             </p>
+//           </div>
+
+//           <div className="flex items-center gap-2">
+//             <input
+//               type="date"
+//               value={deliveryDate}
+//               onChange={(e) => setDeliveryDate(e.target.value)}
+//               className="rounded-xl border border-slate-300 bg-amber-50 px-3 py-1.5 text-xs font-bold"
+//             />
+//             <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200">
+//               {trips.length} รอบรถ
+//             </span>
+//           </div>
+//         </div>
+
+//         <nav className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-2 pb-2.5">
+//           <button
+//             onClick={() => setActiveTab('orders')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'orders'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             1 · ใบสั่งซื้อ & การจัดรถ
+//           </button>
+//           <button
+//             onClick={() => setActiveTab('dispatch')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'dispatch'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             2 · ใบเบิกแยกกลุ่ม & ใบจัดส่ง
+//           </button>
+//           <button
+//             onClick={() => setActiveTab('master')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'master'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             3 · ฐานข้อมูลสินค้า & รถ
+//           </button>
+//         </nav>
+//       </header>
+
+//       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+//         {activeTab === 'orders' && (
+//           <ImportOrdersPage
+//             deliveryDate={deliveryDate}
+//             stores={stores}
+//             products={products}
+//             vehicles={vehicles}
+//             orders={dayOrders}
+//             trips={trips}
+//             onAddOrder={handleAddOrder}
+//             onRemoveOrder={(id) => setOrders((prev) => prev.filter((o) => o.id !== id))}
+//             onClearOrders={() =>
+//               setOrders((prev) => prev.filter((o) => o.delivery_date !== deliveryDate))
+//             }
+//             onToggleVehicle={(vId, active) =>
+//               setVehicles((prev) => prev.map((v) => (v.id === vId ? { ...v, active } : v)))
+//             }
+//             onOpenTripDispatch={(idx) => {
+//               setDispatchTripIdx(idx);
+//               setActiveTab('dispatch');
+//             }}
+//           />
+//         )}
+
+//         {activeTab === 'dispatch' && (
+//           <DispatchPage
+//             deliveryDate={deliveryDate}
+//             warehouse={warehouses[0]}
+//             trips={trips}
+//             initialTripIndex={dispatchTripIdx}
+//           />
+//         )}
+
+//         {activeTab === 'master' && (
+//           <MasterDataPage
+//             products={products}
+//             stores={stores}
+//             vehicles={vehicles}
+//             warehouses={warehouses}
+//             onUpdateProducts={setProducts}
+//             onUpdateStores={setStores}
+//             onUpdateVehicles={setVehicles}
+//           />
+//         )}
+//       </main>
+//     </div>
+//   );
+// }
+
+// export default App;
+
+// // frontend/src/App.tsx
+// import React, { useEffect, useMemo, useState } from 'react';
+// import { supabase } from './lib/supabase';
+// import { DispatchPage } from './pages/DispatchPage';
+// import { ImportOrdersPage } from './pages/ImportOrdersPage';
+// import { MasterDataPage } from './pages/MasterDataPage';
+// import type {
+//   AllocationOptions,
+//   OrderItem,
+//   Product,
+//   Store,
+//   Vehicle,
+//   Warehouse,
+// } from './types/database';
+// import { allocateTripsCombinedGroups } from './utils/routeOptimizer';
+
+// export function App() {
+//   const [activeTab, setActiveTab] = useState<'orders' | 'dispatch' | 'master'>('orders');
+//   const [deliveryDate, setDeliveryDate] = useState<string>(
+//     new Date().toISOString().split('T')[0]
+//   );
+//   const [dispatchTripIdx, setDispatchTripIdx] = useState<number>(0);
+
+//   const [warehouses, setWarehouses] = useState<Warehouse[]>([
+//     {
+//       id: 'WH-01',
+//       name: 'โกดังวสันต์มาร์เก็ตติ้ง สกลนคร',
+//       address: 'จ.สกลนคร',
+//       lat: 17.1546,
+//       lng: 104.1462,
+//     },
+//   ]);
+//   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('WH-01');
+//   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+//   const [stores, setStores] = useState<Store[]>([]);
+//   const [products, setProducts] = useState<Product[]>([]);
+//   const [orders, setOrders] = useState<OrderItem[]>([]);
+
+//   // ย้าย options มาเป็น State เพื่อให้ปรับค่าใน ImportOrdersPage แล้วคำนวณใหม่ได้จริง
+//   const [options, setOptions] = useState<AllocationOptions>({
+//     strategy: 'geo_cluster',
+//     safetyWeightPct: 95,
+//     safetyVolumePct: 90,
+//     useVolumeLimit: false,
+//   });
+
+//   // โหลดข้อมูลตั้งต้นจาก Supabase (ถ้าเชื่อมต่อแล้ว)
+//   useEffect(() => {
+//     async function fetchInitialData() {
+//       if (!supabase) return;
+//       const [whRes, vRes, sRes, pRes] = await Promise.all([
+//         supabase.from('warehouses').select('*'),
+//         supabase.from('vehicles').select('*'),
+//         supabase.from('stores').select('*'),
+//         supabase.from('products').select('*'),
+//       ]);
+//       if (whRes.data?.length) {
+//         setWarehouses(whRes.data);
+//         setSelectedWarehouseId(whRes.data[0].id);
+//       }
+//       if (vRes.data?.length) setVehicles(vRes.data);
+//       if (sRes.data?.length) setStores(sRes.data);
+//       if (pRes.data?.length) setProducts(pRes.data);
+//     }
+//     fetchInitialData();
+//   }, []);
+
+//   const dayOrders = useMemo(
+//     () => orders.filter((o) => o.delivery_date === deliveryDate),
+//     [orders, deliveryDate]
+//   );
+
+//   const selectedWarehouse =
+//     warehouses.find((w) => w.id === selectedWarehouseId) || warehouses[0];
+
+//   const trips = useMemo(
+//     () =>
+//       allocateTripsCombinedGroups(
+//         dayOrders,
+//         stores,
+//         products,
+//         vehicles,
+//         selectedWarehouse,
+//         options
+//       ),
+//     [dayOrders, stores, products, vehicles, selectedWarehouse, options]
+//   );
+
+//   // อัปเดตรายการสั่งซื้อเฉพาะของวันที่เลือก (ไม่กระทบวันอื่น)
+//   const handleUpdateDayOrders = (nextDayOrders: OrderItem[]) => {
+//     setOrders((prev) => [
+//       ...prev.filter((o) => o.delivery_date !== deliveryDate),
+//       ...nextDayOrders,
+//     ]);
+//   };
+
+//   // แปลง roundNo (เริ่มที่ 1) เป็น index (เริ่มที่ 0) เพื่อเปิดหน้า DispatchPage
+//   const handleOpenTripByRound = (roundNo: number) => {
+//     const idx = trips.findIndex((t) => t.roundNo === roundNo);
+//     setDispatchTripIdx(idx >= 0 ? idx : 0);
+//     setActiveTab('dispatch');
+//   };
+
+//   return (
+//     <div className="min-h-screen bg-slate-50 text-slate-900">
+//       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
+//         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+//           <div>
+//             <h1 className="text-lg font-bold text-slate-900">
+//               ระบบจัดรถ เส้นทาง และกระจายสินค้า (สกลนคร)
+//             </h1>
+//             <p className="text-xs text-slate-500">
+//               แยกกลุ่มเบิกของ (URC / SWC / น้ำ / คลังสินค้า) • จัดรถรวมทุกกลุ่ม
+//             </p>
+//           </div>
+
+//           <div className="flex items-center gap-2">
+//             <input
+//               type="date"
+//               value={deliveryDate}
+//               onChange={(e) => setDeliveryDate(e.target.value)}
+//               className="rounded-xl border border-slate-300 bg-amber-50 px-3 py-1.5 text-xs font-bold"
+//             />
+//             <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200">
+//               {trips.length} รอบรถ
+//             </span>
+//           </div>
+//         </div>
+
+//         <nav className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-2 pb-2.5">
+//           <button
+//             onClick={() => setActiveTab('orders')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'orders'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             1 · ใบสั่งซื้อ & การจัดรถ
+//           </button>
+//           <button
+//             onClick={() => setActiveTab('dispatch')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'dispatch'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             2 · ใบเบิกแยกกลุ่ม & ใบจัดส่ง
+//           </button>
+//           <button
+//             onClick={() => setActiveTab('master')}
+//             className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+//               activeTab === 'master'
+//                 ? 'bg-blue-600 text-white'
+//                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+//             }`}
+//           >
+//             3 · ฐานข้อมูลสินค้า & รถ
+//           </button>
+//         </nav>
+//       </header>
+
+//       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+//         {activeTab === 'orders' && (
+//           <ImportOrdersPage
+//             deliveryDate={deliveryDate}
+//             stores={stores}
+//             products={products}
+//             vehicles={vehicles}
+//             warehouses={warehouses}
+//             selectedWarehouseId={selectedWarehouseId}
+//             orders={dayOrders}
+//             trips={trips}
+//             options={options}
+//             onChangeOptions={setOptions}
+//             onUpdateOrders={handleUpdateDayOrders}
+//             onUpdateVehicles={setVehicles}
+//             onSelectTripForRoute={handleOpenTripByRound}
+//             onSelectTripForPrint={handleOpenTripByRound}
+//           />
+//         )}
+
+//         {activeTab === 'dispatch' && (
+//           <DispatchPage
+//             deliveryDate={deliveryDate}
+//             warehouse={selectedWarehouse}
+//             trips={trips}
+//             initialTripIndex={dispatchTripIdx}
+//           />
+//         )}
+
+//         {activeTab === 'master' && (
+//           <MasterDataPage
+//             products={products}
+//             stores={stores}
+//             vehicles={vehicles}
+//             warehouses={warehouses}
+//             onUpdateProducts={setProducts}
+//             onUpdateStores={setStores}
+//             onUpdateVehicles={setVehicles}
+//           />
+//         )}
+//       </main>
+//     </div>
+//   );
+// }
+
+// export default App;
+
+// frontend/src/App.tsx
+import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from './lib/supabase';
 import { DispatchPage } from './pages/DispatchPage';
 import { ImportOrdersPage } from './pages/ImportOrdersPage';
 import { MasterDataPage } from './pages/MasterDataPage';
+import { RouteMapPage } from './pages/RouteMapPage';
 import type {
-  BusinessLine,
-  PoLine,
+  AllocatedTrip,
+  AllocationOptions,
+  OrderItem,
   Product,
-  PurchaseOrder,
   Store,
-  StoreAccount,
-  StoreAlias,
   Vehicle,
   Warehouse,
 } from './types/database';
+import { allocateTripsCombinedGroups } from './utils/routeOptimizer';
 
 export function App() {
-  const today = new Date().toISOString().slice(0, 10);
-  const [activeTab, setActiveTab] = useState<'master' | 'import' | 'dispatch'>('import');
-  const [deliveryDate, setDeliveryDate] = useState(today);
-  const [statusText, setStatusText] = useState('กำลังเชื่อมต่อ Supabase...');
+  const [activeTab, setActiveTab] = useState<'orders' | 'route' | 'dispatch' | 'master'>('orders');
+  const [deliveryDate, setDeliveryDate] = useState<string>(
+    new Date().toISOString().split('T')[0]
+  );
+  const [selectedTripIdx, setSelectedTripIdx] = useState<number>(0);
 
-  const [businessLines, setBusinessLines] = useState<BusinessLine[]>([]);
-  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([
+    {
+      id: 'WH-01',
+      name: 'โกดังวสันต์มาร์เก็ตติ้ง สกลนคร',
+      address: 'จ.สกลนคร',
+      lat: 17.1546,
+      lng: 104.1462,
+    },
+  ]);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('WH-01');
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
-  const [storeAccounts, setStoreAccounts] = useState<StoreAccount[]>([]);
-  const [storeAliases, setStoreAliases] = useState<StoreAlias[]>([]);
-  const [openPOs, setOpenPOs] = useState<PurchaseOrder[]>([]);
-  const [poLines, setPoLines] = useState<PoLine[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<OrderItem[]>([]);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [bl, wh, vh, pr, st, sa, sal, po, pol] = await Promise.all([
-        supabase.from('business_lines').select('*').order('sort_order'),
-        supabase.from('warehouses').select('*').eq('active', true),
-        supabase.from('vehicles').select('*').order('plate'),
-        supabase.from('products').select('*').eq('active', true),
-        supabase.from('stores').select('*').eq('active', true),
-        supabase.from('store_accounts').select('*'),
-        supabase.from('store_aliases').select('*'),
-        supabase.from('purchase_orders').select('*').eq('status', 'open').order('created_at', { ascending: false }),
-        supabase.from('po_lines').select('*'),
-      ]);
+  const [options, setOptions] = useState<AllocationOptions>({
+    strategy: 'geo_cluster',
+    safetyWeightPct: 95,
+    safetyVolumePct: 90,
+    useVolumeLimit: false,
+  });
 
-      const err = [bl, wh, vh, pr, st, sa, sal, po, pol].find((r) => r.error)?.error;
-      if (err) throw err;
-
-      setBusinessLines(bl.data || []);
-      setWarehouses(wh.data || []);
-      setVehicles(vh.data || []);
-      setProducts(pr.data || []);
-      setStores(st.data || []);
-      setStoreAccounts(sa.data || []);
-      setStoreAliases(sal.data || []);
-      setOpenPOs(po.data || []);
-      setPoLines(pol.data || []);
-      setStatusText('เชื่อมต่อ Supabase สำเร็จ');
-    } catch (e: unknown) {
-      setStatusText('เชื่อมต่อไม่สำเร็จ: ' + (e instanceof Error ? e.message : String(e)));
-    }
-  }, []);
+  // เก็บผลการจัดรอบรถไว้ใน State เพื่อให้หน้าแผนที่สลับลำดับจุดส่งแล้วส่งต่อไปใบจัดส่งได้
+  const [trips, setTrips] = useState<AllocatedTrip[]>([]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    async function fetchInitialData() {
+      if (!supabase) return;
+      const [whRes, vRes, sRes, pRes] = await Promise.all([
+        supabase.from('warehouses').select('*'),
+        supabase.from('vehicles').select('*'),
+        supabase.from('stores').select('*'),
+        supabase.from('products').select('*'),
+      ]);
+      if (whRes.data?.length) {
+        setWarehouses(whRes.data);
+        setSelectedWarehouseId(whRes.data[0].id);
+      }
+      if (vRes.data?.length) setVehicles(vRes.data);
+      if (sRes.data?.length) setStores(sRes.data);
+      if (pRes.data?.length) setProducts(pRes.data);
+    }
+    fetchInitialData();
+  }, []);
 
-  const mainWarehouse: Warehouse = warehouses[0] || {
-    id: 'WH-MAIN',
-    name: 'โกดังหลัก (รวมทุกสาย)',
-    address: null,
-    lat: 17.1546,
-    lng: 104.1462,
-    active: true,
+  const dayOrders = useMemo(
+    () => orders.filter((o) => o.delivery_date === deliveryDate),
+    [orders, deliveryDate]
+  );
+
+  const selectedWarehouse =
+    warehouses.find((w) => w.id === selectedWarehouseId) || warehouses[0];
+
+  // คำนวณรอบรถใหม่อัตโนมัติเมื่อออเดอร์ รถ หรือตั้งค่าเปลี่ยนแปลง
+  useEffect(() => {
+    const calculated = allocateTripsCombinedGroups(
+      dayOrders,
+      stores,
+      products,
+      vehicles,
+      selectedWarehouse,
+      options
+    );
+    setTrips(calculated);
+  }, [dayOrders, stores, products, vehicles, selectedWarehouse, options]);
+
+  const handleUpdateDayOrders = (nextDayOrders: OrderItem[]) => {
+    setOrders((prev) => [
+      ...prev.filter((o) => o.delivery_date !== deliveryDate),
+      ...nextDayOrders,
+    ]);
+  };
+
+  const handleOpenRouteByRound = (roundNo: number) => {
+    const idx = trips.findIndex((t) => t.roundNo === roundNo);
+    setSelectedTripIdx(idx >= 0 ? idx : 0);
+    setActiveTab('route');
+  };
+
+  const handleOpenDispatchByRound = (roundNo: number) => {
+    const idx = trips.findIndex((t) => t.roundNo === roundNo);
+    setSelectedTripIdx(idx >= 0 ? idx : 0);
+    setActiveTab('dispatch');
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">Sakon Logistics — จัดรถรวมสาย & ใบเบิกแยกสาย</h1>
-            <p className="text-xs text-slate-500">{statusText} • จุดออกรถ: {mainWarehouse.name}</p>
+            <h1 className="text-lg font-bold text-slate-900">
+              ระบบบริหารจัดการขนส่งและจัดรอบรถ (สกลนคร)
+            </h1>
+            <p className="text-xs text-slate-500">
+              แยกกลุ่มเบิกของ (URC / SWC / น้ำ / คลังสินค้า) • จัดรถรวมทุกกลุ่ม
+            </p>
           </div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => setActiveTab('master')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold ${
-                activeTab === 'master' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              1. ข้อมูลหลัก
-            </button>
-            <button
-              onClick={() => setActiveTab('import')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold ${
-                activeTab === 'import' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              2. นำเข้าใบสั่งซื้อ
-            </button>
-            <button
-              onClick={() => setActiveTab('dispatch')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold ${
-                activeTab === 'dispatch' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              3. จัดรถ & พิมพ์ใบเบิก
-            </button>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              value={deliveryDate}
+              onChange={(e) => setDeliveryDate(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-amber-50 px-3 py-1.5 text-xs font-bold"
+            />
+            <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200">
+              {trips.length} รอบรถ
+            </span>
           </div>
         </div>
+
+        <nav className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap gap-2 pb-2.5">
+          <button
+            onClick={() => setActiveTab('orders')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === 'orders'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            1 · ใบสั่งซื้อ & การจัดรถ
+          </button>
+          <button
+            onClick={() => setActiveTab('route')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === 'route'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            2 · ลำดับจุดส่งและแผนที่
+          </button>
+          <button
+            onClick={() => setActiveTab('dispatch')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === 'dispatch'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            3 · ใบเบิกแยกกลุ่ม & ใบจัดส่ง
+          </button>
+          <button
+            onClick={() => setActiveTab('master')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+              activeTab === 'master'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            4 · ฐานข้อมูลสินค้า & รถ
+          </button>
+        </nav>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-6">
-        {activeTab === 'master' && (
-          <MasterDataPage
-            businessLines={businessLines}
-            warehouses={warehouses}
-            vehicles={vehicles}
-            products={products}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'orders' && (
+          <ImportOrdersPage
+            deliveryDate={deliveryDate}
             stores={stores}
-            onRefresh={loadAll}
+            products={products}
+            vehicles={vehicles}
+            warehouses={warehouses}
+            selectedWarehouseId={selectedWarehouseId}
+            orders={dayOrders}
+            trips={trips}
+            options={options}
+            onChangeOptions={setOptions}
+            onUpdateOrders={handleUpdateDayOrders}
+            onUpdateVehicles={setVehicles}
+            onSelectTripForRoute={handleOpenRouteByRound}
+            onSelectTripForPrint={handleOpenDispatchByRound}
           />
         )}
-        {activeTab === 'import' && (
-          <ImportOrdersPage
-            stores={stores}
-            storeAccounts={storeAccounts}
-            storeAliases={storeAliases}
-            products={products}
-            openPOs={openPOs}
-            poLines={poLines}
-            onRefresh={loadAll}
-            onImportedGoDispatch={(date) => {
-              setDeliveryDate(date);
+
+        {activeTab === 'route' && (
+          <RouteMapPage
+            warehouse={selectedWarehouse}
+            trips={trips}
+            initialTripIndex={selectedTripIdx}
+            onUpdateTrips={setTrips}
+            onGoToDispatch={(idx) => {
+              setSelectedTripIdx(idx);
               setActiveTab('dispatch');
             }}
           />
         )}
+
         {activeTab === 'dispatch' && (
           <DispatchPage
             deliveryDate={deliveryDate}
-            onChangeDate={setDeliveryDate}
-            businessLines={businessLines}
-            warehouse={mainWarehouse}
-            vehicles={vehicles}
-            stores={stores}
+            warehouse={selectedWarehouse}
+            trips={trips}
+            initialTripIndex={selectedTripIdx}
+          />
+        )}
+
+        {activeTab === 'master' && (
+          <MasterDataPage
             products={products}
-            openPOs={openPOs}
-            poLines={poLines}
+            stores={stores}
+            vehicles={vehicles}
+            warehouses={warehouses}
+            onUpdateProducts={setProducts}
+            onUpdateStores={setStores}
+            onUpdateVehicles={setVehicles}
           />
         )}
       </main>
@@ -159,127 +654,3 @@ export function App() {
 }
 
 export default App;
-
-
-// import { useState } from 'react'
-// import heroImg from './assets/hero.png'
-// import reactLogo from './assets/react.svg'
-// import viteLogo from './assets/vite.svg'
-// import './App.css'
-
-// function App() {
-//   const [count, setCount] = useState(0)
-
-//   return (
-//     <>
-//       <section id="center">
-//         <div className="hero">
-//           <img src={heroImg} className="base" width="170" height="179" alt="" />
-//           <img src={reactLogo} className="framework" alt="React logo" />
-//           <img src={viteLogo} className="vite" alt="Vite logo" />
-//         </div>
-//         <div>
-//           <h1>Get started</h1>
-//           <p>
-//             Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-//           </p>
-//         </div>
-//         <button
-//           type="button"
-//           className="counter"
-//           onClick={() => setCount((count) => count + 1)}
-//         >
-//           Count is {count}
-//         </button>
-//       </section>
-
-//       <div className="ticks"></div>
-
-//       <section id="next-steps">
-//         <div id="docs">
-//           <svg className="icon" role="presentation" aria-hidden="true">
-//             <use href="/icons.svg#documentation-icon"></use>
-//           </svg>
-//           <h2>Documentation</h2>
-//           <p>Your questions, answered</p>
-//           <ul>
-//             <li>
-//               <a href="https://vite.dev/" target="_blank">
-//                 <img className="logo" src={viteLogo} alt="" />
-//                 Explore Vite
-//               </a>
-//             </li>
-//             <li>
-//               <a href="https://react.dev/" target="_blank">
-//                 <img className="button-icon" src={reactLogo} alt="" />
-//                 Learn more
-//               </a>
-//             </li>
-//           </ul>
-//         </div>
-//         <div id="social">
-//           <svg className="icon" role="presentation" aria-hidden="true">
-//             <use href="/icons.svg#social-icon"></use>
-//           </svg>
-//           <h2>Connect with us</h2>
-//           <p>Join the Vite community</p>
-//           <ul>
-//             <li>
-//               <a href="https://github.com/vitejs/vite" target="_blank">
-//                 <svg
-//                   className="button-icon"
-//                   role="presentation"
-//                   aria-hidden="true"
-//                 >
-//                   <use href="/icons.svg#github-icon"></use>
-//                 </svg>
-//                 GitHub
-//               </a>
-//             </li>
-//             <li>
-//               <a href="https://chat.vite.dev/" target="_blank">
-//                 <svg
-//                   className="button-icon"
-//                   role="presentation"
-//                   aria-hidden="true"
-//                 >
-//                   <use href="/icons.svg#discord-icon"></use>
-//                 </svg>
-//                 Discord
-//               </a>
-//             </li>
-//             <li>
-//               <a href="https://x.com/vite_js" target="_blank">
-//                 <svg
-//                   className="button-icon"
-//                   role="presentation"
-//                   aria-hidden="true"
-//                 >
-//                   <use href="/icons.svg#x-icon"></use>
-//                 </svg>
-//                 X.com
-//               </a>
-//             </li>
-//             <li>
-//               <a href="https://bsky.app/profile/vite.dev" target="_blank">
-//                 <svg
-//                   className="button-icon"
-//                   role="presentation"
-//                   aria-hidden="true"
-//                 >
-//                   <use href="/icons.svg#bluesky-icon"></use>
-//                 </svg>
-//                 Bluesky
-//               </a>
-//             </li>
-//           </ul>
-//         </div>
-//       </section>
-
-//       <div className="ticks"></div>
-//       <section id="spacer"></section>
-//     </>
-//   )
-// }
-
-// export default App

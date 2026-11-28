@@ -1,273 +1,164 @@
-//frontend/src/utils/routeOptimizer.ts
-// หน้าที่:
-// รวมใบสั่งซื้อทุกสาย (URC, SWC, น้ำ, คลังสินค้า) เข้าด้วยกันตามร้านค้า (1 ร้าน = 1 จุดส่ง)
-// จัดลงรถตาม พิกัดน้ำหนัก (max_weight_kg) เป็นหลัก (ไม่ต้องพึ่งปริมาตร)
-// เรียงลำดับจุดส่งจาก โกดังจุดเดียว ด้วยสูตรระยะทาง Haversine + Nearest Neighbor
-// แยกรายการสินค้าบนรถแต่ละคันออกมาเป็น ใบเบิกแยกตามสาย (business_line_id)
 import type {
-  BusinessLine,
-  PoLine,
+  AllocatedTrip,
+  OrderItem,
   Product,
-  PurchaseOrder,
   Store,
+  TripStop,
   Vehicle,
   Warehouse,
 } from '../types/database';
+import { formatBoxAndPiece, normalizeProductGroup } from './excelParser';
 
-export interface StopLineItem extends PoLine {
-  po: PurchaseOrder;
-  product: Product;
-  weightKg: number;
-}
-
-export interface PlannedStop {
-  store: Store;
-  lines: StopLineItem[];
-  weightKg: number;
-}
-
-export interface PlannedTrip {
-  tripNo: number;
-  vehicle: Vehicle;
-  warehouse: Warehouse;
-  stops: PlannedStop[];
-  totalWeightKg: number;
-  totalKm: number;
-}
-
-export interface PickGroupByLine {
-  lineId: string;
-  lineName: string;
-  sortOrder: number;
-  totalWeightKg: number;
-  items: {
-    sku: string;
-    name: string;
-    is_free: boolean;
-    qty: number;
-    weightKg: number;
-  }[];
-}
-
-export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
     Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export function calcTotalRouteKm(warehouse: Warehouse, stops: PlannedStop[]): number {
-  let total = 0;
-  let prevLat = Number(warehouse.lat);
-  let prevLng = Number(warehouse.lng);
-
-  for (const st of stops) {
-    const lat = Number(st.store.lat ?? prevLat);
-    const lng = Number(st.store.lng ?? prevLng);
-    total += haversineKm(prevLat, prevLng, lat, lng);
-    prevLat = lat;
-    prevLng = lng;
-  }
-  return Number(total.toFixed(2));
-}
-
-export function optimizeStopsFromWarehouse(warehouse: Warehouse, stops: PlannedStop[]): PlannedStop[] {
+export function optimizeStopsNearestNeighbor(stops: TripStop[], warehouse?: Warehouse): TripStop[] {
+  if (!warehouse || stops.length <= 1) return [...stops];
   const remaining = [...stops];
-  const ordered: PlannedStop[] = [];
-  let curLat = Number(warehouse.lat);
-  let curLng = Number(warehouse.lng);
+  const ordered: TripStop[] = [];
+  let curLat = warehouse.lat;
+  let curLng = warehouse.lng;
 
   while (remaining.length > 0) {
     let bestIdx = 0;
     let bestDist = Infinity;
-
-    remaining.forEach((st, idx) => {
-      const sLat = Number(st.store.lat ?? curLat);
-      const sLng = Number(st.store.lng ?? curLng);
-      const d = haversineKm(curLat, curLng, sLat, sLng);
+    for (let i = 0; i < remaining.length; i++) {
+      const d = haversineKm(curLat, curLng, remaining[i].store.lat, remaining[i].store.lng);
       if (d < bestDist) {
         bestDist = d;
-        bestIdx = idx;
+        bestIdx = i;
       }
-    });
-
-    const chosen = remaining.splice(bestIdx, 1)[0];
-    ordered.push(chosen);
-    curLat = Number(chosen.store.lat ?? curLat);
-    curLng = Number(chosen.store.lng ?? curLng);
+    }
+    const next = remaining.splice(bestIdx, 1)[0];
+    ordered.push(next);
+    curLat = next.store.lat;
+    curLng = next.store.lng;
   }
-
   return ordered;
 }
 
-export function buildTripsFromOrders(params: {
-  orders: PurchaseOrder[];
-  poLines: PoLine[];
-  stores: Store[];
-  products: Product[];
-  vehicles: Vehicle[];
-  warehouse: Warehouse;
-  weightCapPct: number; // เช่น 95 = ใช้ไม่เกิน 95% ของพิกัดน้ำหนักรถ
-}): PlannedTrip[] {
-  const { orders, poLines, stores, products, vehicles, warehouse, weightCapPct } = params;
-  const capRatio = (weightCapPct || 95) / 100;
+export interface AllocationOptions {
+  strategy: 'geo_cluster' | 'by_store';
+  safetyWeightPct: number;
+  safetyVolumePct: number;
+  useVolumeLimit: boolean;
+}
 
-  const storeMap = new Map(stores.map((s) => [s.id, s]));
-  const prodMap = new Map(products.map((p) => [p.id, p]));
-  const poMap = new Map(orders.map((o) => [o.id, o]));
+export function allocateTripsCombinedGroups(
+  orders: OrderItem[],
+  stores: Store[],
+  products: Product[],
+  vehicles: Vehicle[],
+  warehouse: Warehouse | undefined,
+  options: AllocationOptions
+): AllocatedTrip[] {
+  const activeVehicles = vehicles.filter((v) => v.active);
+  if (!orders.length || !activeVehicles.length) return [];
 
-  // 1. รวมรายการทุกสายตามร้านค้า
-  const byStore = new Map<string, PlannedStop>();
-  for (const line of poLines) {
-    const po = poMap.get(line.purchase_order_id);
-    const prod = prodMap.get(line.product_id);
-    if (!po || !prod) continue;
+  // 1. มัดรวมออเดอร์ทุกกลุ่ม (URC, SWC, น้ำ, คลังสินค้า) ของร้านเดียวกันเข้าด้วยกัน
+  const stopMap = new Map<string, TripStop & { bearing: number; distFromWh: number }>();
 
-    const st = storeMap.get(po.store_id) || {
-      id: po.store_id,
-      code: po.store_id,
-      name: po.customer_name_raw || po.store_id,
-      district: null,
-      address: null,
-      phone: null,
-      lat: warehouse.lat,
-      lng: warehouse.lng,
-      gps_estimated: true,
-      active: true,
-      blocked: false,
-    };
+  orders.forEach((o) => {
+    const store = stores.find((s) => s.id === o.store_id);
+    const product = products.find((p) => p.id === o.product_id);
+    if (!store || !product) return;
 
-    if (!byStore.has(st.id)) {
-      byStore.set(st.id, { store: st, lines: [], weightKg: 0 });
+    const group = normalizeProductGroup(product.product_group);
+    const qtyDetail = formatBoxAndPiece(o.total_pieces, product);
+    const weightKg = qtyDetail.equivalentBoxes * (product.weight_kg || 0);
+    const volumeM3 =
+      qtyDetail.equivalentBoxes *
+      (((product.width_cm || 0) * (product.length_cm || 0) * (product.height_cm || 0)) / 1_000_000);
+
+    if (!stopMap.has(store.id)) {
+      stopMap.set(store.id, {
+        store,
+        items: [],
+        totalWeightKg: 0,
+        totalVolumeM3: 0,
+        distFromWh: warehouse ? haversineKm(warehouse.lat, warehouse.lng, store.lat, store.lng) : 0,
+        bearing: warehouse ? Math.atan2(store.lng - warehouse.lng, store.lat - warehouse.lat) : 0,
+      });
     }
-    const weightKg = (Number(prod.weight_kg) || 0) * Number(line.qty);
-    const entry = byStore.get(st.id)!;
-    entry.lines.push({ ...line, po, product: prod, weightKg });
-    entry.weightKg += weightKg;
+
+    const entry = stopMap.get(store.id)!;
+    entry.items.push({ ...o, product, group, qtyDetail, weightKg, volumeM3 });
+    entry.totalWeightKg += weightKg;
+    entry.totalVolumeM3 += volumeM3;
+  });
+
+  const allStops = Array.from(stopMap.values());
+  if (options.strategy === 'geo_cluster') {
+    allStops.sort((a, b) => a.bearing - b.bearing || a.distFromWh - b.distFromWh);
+  } else {
+    allStops.sort((a, b) => b.totalWeightKg - a.totalWeightKg);
   }
 
-  const stopsPool = Array.from(byStore.values()).sort((a, b) => b.weightKg - a.weightKg);
-  const activeVehicles = vehicles.filter((v) => v.active && Number(v.max_weight_kg) > 0);
-  const trips: PlannedTrip[] = [];
+  // 2. จัดร้านค้าลงรถแต่ละรอบ
+  const safetyW = (options.safetyWeightPct || 95) / 100;
+  const safetyV = (options.safetyVolumePct || 90) / 100;
+  const trips: AllocatedTrip[] = [];
+  let vCursor = 0;
 
-  if (stopsPool.length === 0) return trips;
-
-  if (activeVehicles.length === 0) {
-    const ordered = optimizeStopsFromWarehouse(warehouse, stopsPool);
-    trips.push({
-      tripNo: 1,
-      vehicle: {
-        id: '',
-        plate: 'ยังไม่ระบุรถ',
-        vehicle_type: 'กรุณาเพิ่มรถในหน้าข้อมูลหลัก',
-        max_weight_kg: 0,
-        width_m: null,
-        length_m: null,
-        height_m: null,
-        max_volume_m3: null,
-        active: true,
-        note: null,
-      },
-      warehouse,
-      stops: ordered,
-      totalWeightKg: ordered.reduce((s, x) => s + x.weightKg, 0),
-      totalKm: calcTotalRouteKm(warehouse, ordered),
-    });
-    return trips;
-  }
-
-  // 2. จัดร้านค้าลงรถตามพิกัดน้ำหนัก (First-Fit Decreasing)
-  for (const stop of stopsPool) {
+  allStops.forEach((stop) => {
     let placed = false;
-    for (const t of trips) {
-      const maxAllowed = Number(t.vehicle.max_weight_kg) * capRatio;
-      if (t.totalWeightKg + stop.weightKg <= maxAllowed) {
-        t.stops.push(stop);
-        t.totalWeightKg += stop.weightKg;
+    for (const trip of trips) {
+      const fitW = trip.usedWeightKg + stop.totalWeightKg <= trip.maxW;
+      const fitV = !options.useVolumeLimit || trip.usedVolumeM3 + stop.totalVolumeM3 <= trip.maxV;
+      if (fitW && fitV) {
+        trip.stops.push({
+          store: stop.store,
+          items: stop.items,
+          totalWeightKg: stop.totalWeightKg,
+          totalVolumeM3: stop.totalVolumeM3,
+        });
+        trip.usedWeightKg += stop.totalWeightKg;
+        trip.usedVolumeM3 += stop.totalVolumeM3;
         placed = true;
         break;
       }
     }
+
     if (!placed) {
-      const v = activeVehicles[trips.length % activeVehicles.length];
+      const v = activeVehicles[vCursor % activeVehicles.length];
+      vCursor++;
+      // คำนวณความจุตู้รถจาก กว้าง × ยาว × สูง (ซม.) -> ลบ.ม. (ถ้าใส่ 0 แปลว่าไม่จำกัด)
+      const calcVolM3 =
+        v.width_cm && v.length_cm && v.height_cm
+          ? (v.width_cm * v.length_cm * v.height_cm) / 1_000_000
+          : v.max_volume_m3 || Infinity;
+
       trips.push({
-        tripNo: trips.length + 1,
+        roundNo: trips.length + 1,
         vehicle: v,
-        warehouse,
-        stops: [stop],
-        totalWeightKg: stop.weightKg,
-        totalKm: 0,
+        maxW: (v.max_weight_kg || 2000) * safetyW,
+        maxV: calcVolM3 === Infinity ? Infinity : calcVolM3 * safetyV,
+        stops: [
+          {
+            store: stop.store,
+            items: stop.items,
+            totalWeightKg: stop.totalWeightKg,
+            totalVolumeM3: stop.totalVolumeM3,
+          },
+        ],
+        usedWeightKg: stop.totalWeightKg,
+        usedVolumeM3: stop.totalVolumeM3,
       });
     }
-  }
+  });
 
-  // 3. เรียงลำดับจุดส่งจากโกดังจุดเดียวให้แต่ละคัน
-  for (const t of trips) {
-    t.stops = optimizeStopsFromWarehouse(warehouse, t.stops);
-    t.totalKm = calcTotalRouteKm(warehouse, t.stops);
-  }
-
-  return trips;
-}
-
-export function groupTripItemsByBusinessLine(
-  trip: PlannedTrip,
-  businessLines: BusinessLine[]
-): PickGroupByLine[] {
-  const blMap = new Map(businessLines.map((b) => [b.id, b]));
-  const groups = new Map<
-    string,
-    {
-      lineId: string;
-      lineName: string;
-      sortOrder: number;
-      totalWeightKg: number;
-      itemMap: Map<string, { sku: string; name: string; is_free: boolean; qty: number; weightKg: number }>;
-    }
-  >();
-
-  for (const st of trip.stops) {
-    for (const ln of st.lines) {
-      const lineId = ln.product.business_line_id || 'OTHER';
-      const bl = blMap.get(lineId);
-      if (!groups.has(lineId)) {
-        groups.set(lineId, {
-          lineId,
-          lineName: bl ? bl.name : 'ทั่วไป / อื่นๆ',
-          sortOrder: bl ? bl.sort_order : 99,
-          totalWeightKg: 0,
-          itemMap: new Map(),
-        });
-      }
-      const g = groups.get(lineId)!;
-      const key = `${ln.product.id}_${ln.is_free ? 'FREE' : 'SALE'}`;
-      if (!g.itemMap.has(key)) {
-        g.itemMap.set(key, {
-          sku: ln.product.sku || ln.product.id,
-          name: ln.product.name,
-          is_free: ln.is_free,
-          qty: 0,
-          weightKg: 0,
-        });
-      }
-      const item = g.itemMap.get(key)!;
-      item.qty += Number(ln.qty);
-      item.weightKg += ln.weightKg;
-      g.totalWeightKg += ln.weightKg;
-    }
-  }
-
-  return Array.from(groups.values())
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((g) => ({
-      lineId: g.lineId,
-      lineName: g.lineName,
-      sortOrder: g.sortOrder,
-      totalWeightKg: g.totalWeightKg,
-      items: Array.from(g.itemMap.values()),
-    }));
+  // 3. เรียงลำดับจุดส่งในแต่ละคัน
+  return trips.map((t) => ({
+    ...t,
+    stops: optimizeStopsNearestNeighbor(t.stops, warehouse),
+  }));
 }
