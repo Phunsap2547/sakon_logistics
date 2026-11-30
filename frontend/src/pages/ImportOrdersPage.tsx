@@ -1232,7 +1232,6 @@
 
 // frontend/src/pages/ImportOrdersPage.tsx
 import React, { useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
 import {
   PRODUCT_GROUPS,
   type AllocationOptions,
@@ -1245,6 +1244,7 @@ import {
   type Warehouse,
 } from '../types/database';
 import {
+  convertOrderQtyToPieces,
   findMatchingStore,
   formatBoxAndPiece,
   getPieceUnitLabel,
@@ -1426,6 +1426,8 @@ export const ImportOrdersPage: React.FC<Props> = ({
     setPiecesInput(0);
   };
 
+  
+
   // 1. อ่านไฟล์ Excel แล้วเปิดหน้าต่างเลือกวันที่และจับคู่ร้านค้า
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1518,8 +1520,7 @@ export const ImportOrdersPage: React.FC<Props> = ({
       totalItemsSelected,
     };
   }, [importModalData, selectedImportDate, manualStoreMap, stores, savedAliases]);
-
-  // 2. กดปุ่ม "นำเข้า" จาก Modal
+// 2. กดปุ่ม "นำเข้า" จาก Modal
   const handleConfirmModalImport = () => {
     if (!importModalData || !modalStats) return;
 
@@ -1544,38 +1545,31 @@ export const ImportOrdersPage: React.FC<Props> = ({
         return;
       }
 
-      // บันทึกความจำชื่อร้านไว้ใช้ครั้งต่อไป
       if (manualId) {
         nextAliases[sh.rawStoreName.trim()] = manualId;
       }
 
       let sheetHasItem = false;
       sh.items.forEach((item, iIdx) => {
+        const cleanCode = item.prodCode.replace(/[\s\-_]/g, '').toLowerCase();
         const matchedProd =
-          products.find((p) => p.sku.toLowerCase() === item.prodCode.toLowerCase()) ||
-          products.find((p) => p.name.toLowerCase() === item.prodName.toLowerCase()) ||
-          products.find((p) => p.name.toLowerCase().includes(item.prodName.toLowerCase()));
+          products.find((p) => p.sku.replace(/[\s\-_]/g, '').toLowerCase() === cleanCode) ||
+          products.find((p) => p.name.trim().toLowerCase() === item.prodName.trim().toLowerCase()) ||
+          products.find((p) => p.name.toLowerCase().includes(item.prodName.trim().toLowerCase()));
 
         if (!matchedProd) return;
 
-        const ppb = getPiecesPerBox(matchedProd);
-        const uLower = item.unitRaw.toLowerCase();
-        const isBoxUnit =
-          !item.unitRaw ||
-          uLower.includes('ลัง') ||
-          uLower.includes('box') ||
-          uLower.includes('ctn');
+        const { totalPieces, isEstimatedPack } = convertOrderQtyToPieces(
+          item.qtyRaw,
+          item.unitRaw,
+          matchedProd
+        );
 
-        // แจ้งเตือนหากใบสั่งซื้อระบุหน่วยเป็น แพ็ค/ชิ้น แต่ฐานข้อมูลคิดเป็นลัง
-        if (!isBoxUnit && ppb > 1) {
+        if (isEstimatedPack) {
           unitWarnings.push(
-            `${matchedProd.sku} ${matchedProd.name}: ใบสั่งซื้อเป็น "${item.unitRaw}" แต่ฐานข้อมูลคิดเป็น "ลัง" (${sh.sheetName})`
+            `${matchedProd.sku} ${matchedProd.name}: สั่งเป็น "แพ็ค" (${item.qtyRaw} แพ็ค) — กรุณาตรวจสอบจำนวนขวด/แพ็คในฐานสินค้า (${sh.sheetName})`
           );
         }
-
-        const totalPieces = isBoxUnit
-          ? Math.round(item.qtyRaw * ppb)
-          : Math.round(item.qtyRaw);
 
         if (totalPieces > 0) {
           sheetHasItem = true;
@@ -1597,7 +1591,6 @@ export const ImportOrdersPage: React.FC<Props> = ({
     try {
       localStorage.setItem(STORE_ALIAS_STORAGE_KEY, JSON.stringify(nextAliases));
     } catch {
-      // ignore storage quota errors
     }
 
     if (clearBeforeImport) {
@@ -1614,26 +1607,6 @@ export const ImportOrdersPage: React.FC<Props> = ({
       unitWarnings,
     });
   };
-
-  const handleDownloadSampleExcel = () => {
-    const sampleStore = stores[0];
-    const sampleProd = products[0];
-    const ws = XLSX.utils.json_to_sheet([
-      {
-        รหัสร้านค้า: sampleStore?.code || 'WSM0000001',
-        ชื่อร้านค้า: sampleStore?.name || 'ที.เอส.เซ็นเตอร์',
-        รหัสสินค้า: sampleProd?.sku || 'A0001',
-        ชื่อสินค้า: sampleProd?.name || 'ข้าวตราฉัตร ถุงน้ำเงิน 1 kg',
-        จำนวน: 5,
-        หน่วย: 'ลัง',
-        เลขที่บิล: 'SO-20261128-01',
-      },
-    ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Orders');
-    XLSX.writeFile(wb, 'ตัวอย่างใบสั่งซื้อ_SmartSales.xlsx');
-  };
-
   const displayedOrders = useMemo(() => {
     if (groupFilter === 'ALL') return orders;
     return orders.filter((o) => {
@@ -1738,14 +1711,6 @@ export const ImportOrdersPage: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDownloadSampleExcel}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
-              >
-                โหลดใบสั่งซื้อตัวอย่าง
-              </button>
-
               <label className="cursor-pointer px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-semibold">
                 นำเข้า Excel (.xlsx)
                 <input
