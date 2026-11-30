@@ -415,22 +415,37 @@
 
 // export default App;
 
+
 // frontend/src/App.tsx
 import React, { useEffect, useMemo, useState } from 'react';
-import { supabase } from './lib/supabase';
 import { DispatchPage } from './pages/DispatchPage';
 import { ImportOrdersPage } from './pages/ImportOrdersPage';
 import { MasterDataPage } from './pages/MasterDataPage';
 import { RouteMapPage } from './pages/RouteMapPage';
+import {
+  loadAllMasterData,
+  loadOrdersByDate,
+  loadStorePurchases,
+  saveStoreToSupabase,
+  deleteStoreFromSupabase,
+  saveDayOrdersToSupabase,
+  saveTripsToSupabase,
+  syncProductsToSupabase,
+  syncStoresToSupabase,
+  syncVehiclesToSupabase,
+} from './services/logisticsDb';
 import type {
   AllocatedTrip,
   AllocationOptions,
   OrderItem,
   Product,
+  ProductGroup,
   Store,
   Vehicle,
   Warehouse,
 } from './types/database';
+import { PRODUCT_GROUPS } from './types/database';
+import { normalizeProductGroup } from './utils/excelParser';
 import { allocateTripsCombinedGroups } from './utils/routeOptimizer';
 
 export function App() {
@@ -439,6 +454,7 @@ export function App() {
     new Date().toISOString().split('T')[0]
   );
   const [selectedTripIdx, setSelectedTripIdx] = useState<number>(0);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([
     {
@@ -462,28 +478,67 @@ export function App() {
     useVolumeLimit: false,
   });
 
-  // เก็บผลการจัดรอบรถไว้ใน State เพื่อให้หน้าแผนที่สลับลำดับจุดส่งแล้วส่งต่อไปใบจัดส่งได้
   const [trips, setTrips] = useState<AllocatedTrip[]>([]);
+  const [storePurchases, setStorePurchases] = useState<Record<string, string[]>>({});
 
+  // 1. โหลด Master Data ครั้งแรกจาก Supabase
   useEffect(() => {
-    async function fetchInitialData() {
-      if (!supabase) return;
-      const [whRes, vRes, sRes, pRes] = await Promise.all([
-        supabase.from('warehouses').select('*'),
-        supabase.from('vehicles').select('*'),
-        supabase.from('stores').select('*'),
-        supabase.from('products').select('*'),
-      ]);
-      if (whRes.data?.length) {
-        setWarehouses(whRes.data);
-        setSelectedWarehouseId(whRes.data[0].id);
+    async function init() {
+      setIsSyncing(true);
+      try {
+        const master = await loadAllMasterData();
+        if (master.warehouses.length) {
+          setWarehouses(master.warehouses);
+          setSelectedWarehouseId(master.warehouses[0].id);
+        }
+        setVehicles(master.vehicles);
+        setStores(master.stores);
+        setProducts(master.products);
+        if (Object.keys(master.aliases).length > 0) {
+          localStorage.setItem('wasan_store_aliases_v1', JSON.stringify(master.aliases));
+        }
+      } finally {
+        setIsSyncing(false);
       }
-      if (vRes.data?.length) setVehicles(vRes.data);
-      if (sRes.data?.length) setStores(sRes.data);
-      if (pRes.data?.length) setProducts(pRes.data);
     }
-    fetchInitialData();
+    init();
   }, []);
+
+  // 2. โหลดใบสั่งซื้อของวันที่ที่เลือกจาก Supabase
+  useEffect(() => {
+    async function fetchOrders() {
+      setIsSyncing(true);
+      try {
+        const dayRows = await loadOrdersByDate(deliveryDate);
+        setOrders((prev) => [
+          ...prev.filter((o) => o.delivery_date !== deliveryDate),
+          ...dayRows,
+        ]);
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+    fetchOrders();
+  }, [deliveryDate]);
+
+  // โหลดประวัติการซื้อใหม่ทุกครั้งที่เปิดหน้าฐานข้อมูล (รอให้บันทึกเสร็จก่อน)
+  useEffect(() => {
+    if (activeTab !== 'master' || isSyncing) return;
+    loadStorePurchases().then(setStorePurchases);
+  }, [activeTab, isSyncing]);
+
+  // กลุ่มสินค้าที่แต่ละร้านเคยซื้อ
+  const boughtGroups = useMemo(() => {
+    const groupOfProduct = new Map(
+      products.map((p) => [p.id, normalizeProductGroup(p.product_group)])
+    );
+    const result: Record<string, ProductGroup[]> = {};
+    Object.entries(storePurchases).forEach(([storeId, productIds]) => {
+      const found = new Set(productIds.map((id) => groupOfProduct.get(id)));
+      result[storeId] = PRODUCT_GROUPS.filter((g) => found.has(g));
+    });
+    return result;
+  }, [storePurchases, products]);
 
   const dayOrders = useMemo(
     () => orders.filter((o) => o.delivery_date === deliveryDate),
@@ -493,7 +548,7 @@ export function App() {
   const selectedWarehouse =
     warehouses.find((w) => w.id === selectedWarehouseId) || warehouses[0];
 
-  // คำนวณรอบรถใหม่อัตโนมัติเมื่อออเดอร์ รถ หรือตั้งค่าเปลี่ยนแปลง
+  // คำนวณรอบรถใหม่อัตโนมัติ
   useEffect(() => {
     const calculated = allocateTripsCombinedGroups(
       dayOrders,
@@ -506,11 +561,76 @@ export function App() {
     setTrips(calculated);
   }, [dayOrders, stores, products, vehicles, selectedWarehouse, options]);
 
-  const handleUpdateDayOrders = (nextDayOrders: OrderItem[]) => {
+  // บันทึกใบสั่งซื้อลง Supabase ทันทีที่มีการเพิ่ม/นำเข้า/ลบ
+  const handleUpdateDayOrders = async (nextDayOrders: OrderItem[]) => {
     setOrders((prev) => [
       ...prev.filter((o) => o.delivery_date !== deliveryDate),
       ...nextDayOrders,
     ]);
+    setIsSyncing(true);
+    try {
+      await saveDayOrdersToSupabase(deliveryDate, nextDayOrders, stores);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleUpdateVehicles = async (nextVehicles: Vehicle[]) => {
+    setVehicles(nextVehicles);
+    await syncVehiclesToSupabase(nextVehicles);
+  };
+
+  const handleUpdateStores = async (nextStores: Store[]) => {
+    setStores(nextStores);
+    setIsSyncing(true);
+    try {
+      await syncStoresToSupabase(nextStores);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // เพิ่ม / แก้ไขร้านค้าทีละร้าน (อัปเดตหน้าจอเมื่อบันทึกสำเร็จเท่านั้น)
+  const handleSaveStore = async (store: Store) => {
+    setIsSyncing(true);
+    try {
+      await saveStoreToSupabase(store);
+      setStores((prev) =>
+        prev.some((s) => s.id === store.id)
+          ? prev.map((s) => (s.id === store.id ? store : s))
+          : [store, ...prev]
+      );
+      return true;
+    } catch (err) {
+      console.error(err);
+      alert(`บันทึกร้านค้าไม่สำเร็จ: ${(err as Error).message}`);
+      return false;
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleDeleteStore = async (storeId: string) => {
+    setIsSyncing(true);
+    try {
+      await deleteStoreFromSupabase(storeId);
+      setStores((prev) => prev.filter((s) => s.id !== storeId));
+    } catch (err) {
+      console.error(err);
+      alert(`ลบร้านค้าไม่สำเร็จ: ${(err as Error).message}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleUpdateProducts = async (nextProducts: Product[]) => {
+    setProducts(nextProducts);
+    setIsSyncing(true);
+    try {
+      await syncProductsToSupabase(nextProducts);
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const handleOpenRouteByRound = (roundNo: number) => {
@@ -519,10 +639,11 @@ export function App() {
     setActiveTab('route');
   };
 
-  const handleOpenDispatchByRound = (roundNo: number) => {
+  const handleOpenDispatchByRound = async (roundNo: number) => {
     const idx = trips.findIndex((t) => t.roundNo === roundNo);
     setSelectedTripIdx(idx >= 0 ? idx : 0);
     setActiveTab('dispatch');
+    await saveTripsToSupabase(deliveryDate, selectedWarehouseId, trips);
   };
 
   return (
@@ -539,6 +660,11 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {isSyncing && (
+              <span className="px-2.5 py-1 rounded-xl bg-amber-50 text-amber-700 text-xs font-semibold border border-amber-200">
+                กำลังบันทึก Supabase...
+              </span>
+            )}
             <input
               type="date"
               value={deliveryDate}
@@ -609,7 +735,7 @@ export function App() {
             options={options}
             onChangeOptions={setOptions}
             onUpdateOrders={handleUpdateDayOrders}
-            onUpdateVehicles={setVehicles}
+            onUpdateVehicles={handleUpdateVehicles}
             onSelectTripForRoute={handleOpenRouteByRound}
             onSelectTripForPrint={handleOpenDispatchByRound}
           />
@@ -621,9 +747,10 @@ export function App() {
             trips={trips}
             initialTripIndex={selectedTripIdx}
             onUpdateTrips={setTrips}
-            onGoToDispatch={(idx) => {
+            onGoToDispatch={async (idx) => {
               setSelectedTripIdx(idx);
               setActiveTab('dispatch');
+              await saveTripsToSupabase(deliveryDate, selectedWarehouseId, trips);
             }}
           />
         )}
@@ -641,11 +768,14 @@ export function App() {
           <MasterDataPage
             products={products}
             stores={stores}
+            boughtGroups={boughtGroups}
             vehicles={vehicles}
             warehouses={warehouses}
-            onUpdateProducts={setProducts}
-            onUpdateStores={setStores}
-            onUpdateVehicles={setVehicles}
+            onUpdateProducts={handleUpdateProducts}
+            onUpdateStores={handleUpdateStores}
+            onSaveStore={handleSaveStore}
+            onDeleteStore={handleDeleteStore}
+            onUpdateVehicles={handleUpdateVehicles}
           />
         )}
       </main>

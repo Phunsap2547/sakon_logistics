@@ -1044,11 +1044,7 @@ export function findMatchingStore(
   // 2. ตรวจจากรหัสลูกค้า (เช่น WAS002529, B00005)
   const cleanCode = String(storeCode || '').trim().toLowerCase();
   if (cleanCode && cleanCode !== '0' && cleanCode !== '#n/a') {
-    const byCode = stores.find(
-      (s) =>
-        (s.code || '').trim().toLowerCase() === cleanCode ||
-        s.id.trim().toLowerCase() === cleanCode
-    );
+    const byCode = stores.find((s) => getStoreCodes(s).includes(cleanCode));
     if (byCode) return { matched: byCode, suggestions: [] };
   }
 
@@ -1141,35 +1137,263 @@ export async function parseProductsMasterExcel(file: File): Promise<Product[]> {
   return results;
 }
 
-// อ่านชีต "รหัสลูกค้า URC อัพ 26-11-2026" จากไฟล์ รหัสร้านค้า URC อัพ 26-11-2026.xlsx
+// ---------------- ฐานร้านค้า + กลุ่มสินค้าของร้าน ----------------
+
+const GROUP_ORDER: ProductGroup[] = ['URC', 'SWC', 'น้ำ', 'คลังสินค้า'];
+const DEFAULT_LAT = 17.1546;
+const DEFAULT_LNG = 104.1462;
+
+// ตรวจจับกลุ่มธุรกิจทั้งหมดที่ปรากฏในข้อความ (ชื่อไฟล์, โฟลเดอร์, ชีต หรือคอลัมน์กลุ่ม)
+export function detectGroupsFromText(text: string): ProductGroup[] {
+  // ตัดคำว่า "น้ำหนัก" ออกก่อน ไม่ให้ถูกนับเป็นกลุ่ม "น้ำ"
+  const s = String(text || '').toUpperCase().replace(/น้ำหนัก/g, '');
+  const found: ProductGroup[] = [];
+  if (s.includes('URC')) found.push('URC');
+  if (s.includes('SWC')) found.push('SWC');
+  if (s.includes('น้ำ') || s.includes('WATER')) found.push('น้ำ');
+  // "WS" ต้องเป็นคำเดี่ยว ๆ เท่านั้น (ไม่นับคำอย่าง NEWS)
+  if (/คลัง|ค้าส่ง|STOCK|(^|[^A-Z])WS([^A-Z]|$)/.test(s)) found.push('คลังสินค้า');
+  return found;
+}
+
+export function detectGroupFromPathOrName(text: string): ProductGroup | null {
+  return detectGroupsFromText(text)[0] || null;
+}
+
+// กลุ่มทั้งหมดของร้าน (เรียงลำดับคงที่)
+export function getStoreGroups(store?: Store): ProductGroup[] {
+  const all = new Set<string>([
+    ...(store?.groups || []),
+    ...Object.keys(store?.account_codes || {}),
+  ]);
+  return GROUP_ORDER.filter((g) => all.has(g));
+}
+
+// รหัสทั้งหมดของร้าน (รหัสหลัก + รหัสแยกตามกลุ่ม) ไม่นับรหัสที่ระบบสร้างเอง
+export function getStoreCodes(store: Store): string[] {
+  const codes = [store.code, store.id, ...Object.values(store.account_codes || {})]
+    .map((c) => String(c || '').trim().toLowerCase())
+    .filter((c) => c && c !== '0' && c !== '#n/a' && !c.startsWith('store-'));
+  return Array.from(new Set(codes));
+}
+
+const normHeader = (v: unknown) => String(v ?? '').toLowerCase().replace(/\s+/g, '');
+
+// หัวคอลัมน์ที่รองรับ: ทั้งแบบภาษาอังกฤษ (ไฟล์เดิม) และภาษาไทย
+const STORE_HEADERS = {
+  code: ['customercode', 'รหัสลูกค้า', 'รหัสร้าน', 'รหัสร้านค้า', 'code', 'id'],
+  name: ['customername', 'ชื่อลูกค้า', 'ชื่อร้านค้า', 'ชื่อร้าน', 'name'],
+  subDistrict: ['subdistrict', 'ตำบล'],
+  district: ['district', 'อำเภอ', 'พื้นที่', 'ที่อยู่'],
+  province: ['province', 'จังหวัด'],
+  lat: ['gpslatitude', 'latitude', 'lat', 'ละติจูด'],
+  lng: ['gpslongitude', 'longitude', 'lng', 'ลองจิจูด'],
+  group: ['กลุ่ม', 'กลุ่มสินค้า', 'สาย', 'businessline'],
+};
+
+type StoreColumns = Record<keyof typeof STORE_HEADERS, number>;
+
+function findStoreHeader(grid: unknown[][]): { rowIdx: number; cols: StoreColumns } | null {
+  for (let r = 0; r < Math.min(grid.length, 20); r++) {
+    const cells = Array.from(grid[r] || [], normHeader);
+    const cols = {} as StoreColumns;
+    (Object.keys(STORE_HEADERS) as Array<keyof typeof STORE_HEADERS>).forEach((key) => {
+      cols[key] = -1;
+      for (const alias of STORE_HEADERS[key]) {
+        const idx = cells.indexOf(alias);
+        if (idx !== -1) {
+          cols[key] = idx;
+          break;
+        }
+      }
+    });
+    // ต้องมีทั้งคอลัมน์รหัสและชื่อร้าน จึงถือว่าเป็นตารางร้านค้า
+    if (cols.code !== -1 && cols.name !== -1) return { rowIdx: r, cols };
+  }
+  return null;
+}
+
+// อ่านฐานร้านค้า และระบุกลุ่มจาก: คอลัมน์กลุ่มรายแถว → ชื่อไฟล์ → ชื่อโฟลเดอร์ → ชื่อชีต
 export async function parseStoresMasterExcel(file: File): Promise<Store[]> {
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
-  const sheetName =
-    wb.SheetNames.find((n) => n.includes('รหัสลูกค้า') || n.includes('ร้านค้า')) ||
-    wb.SheetNames[wb.SheetNames.length - 1];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName], { defval: '' });
 
-  const results: Store[] = [];
-  for (const row of rows) {
-    const code = String(row['Customer Code'] || '').trim();
-    const name = String(row['Customer Name'] || '').trim();
-    if (!code || !name) continue;
+  // ลองชีตที่ชื่อมี "รหัสลูกค้า / ร้านค้า" ก่อน แล้วค่อยไล่จากชีตท้ายสุด
+  const isStoreSheet = (n: string) => n.includes('รหัสลูกค้า') || n.includes('ร้านค้า');
+  const candidates = [
+    ...wb.SheetNames.filter(isStoreSheet),
+    ...wb.SheetNames.filter((n) => !isStoreSheet(n)).reverse(),
+  ];
 
-    const district = String(row['District '] || row['District'] || '').trim();
-    const subDistrict = String(row['Sub District '] || row['Sub District'] || '').trim();
-    const province = String(row['Province '] || row['Province'] || '').trim();
-    const lat = parseFloat(String(row['Gps Latitude'] || '0'));
-    const lng = parseFloat(String(row['Gps Longitude'] || '0'));
+  // เมื่อเลือกทั้งโฟลเดอร์ จะได้ path เช่น "SWC/รหัสร้านค้า.xlsx"
+  const folders = String(file.webkitRelativePath || '').split('/').slice(0, -1).reverse();
 
-    results.push({
-      id: code,
-      code,
-      name,
-      district: [subDistrict, district, province].filter(Boolean).join(' • '),
-      lat: !isNaN(lat) && lat !== 0 ? lat : 17.1546,
-      lng: !isNaN(lng) && lng !== 0 ? lng : 104.1462,
+  for (const sheetName of candidates) {
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheetName], {
+      header: 1,
+      defval: '',
     });
+    const header = findStoreHeader(grid);
+    if (!header) continue;
+
+    // ใช้แหล่งแรกที่ระบุกลุ่มได้ (โฟลเดอร์ชั้นในสุดก่อน)
+    const fileGroups =
+      [file.name, ...folders, sheetName]
+        .map(detectGroupsFromText)
+        .find((g) => g.length > 0) || [];
+
+    const { rowIdx, cols } = header;
+    const result: Store[] = [];
+
+    for (const row of grid.slice(rowIdx + 1)) {
+      const cell = (i: number) => (i >= 0 ? String(row[i] ?? '').trim() : '');
+      const code = cell(cols.code);
+      const name = cell(cols.name);
+      if (!name && !code) continue;
+
+      const rowGroups = detectGroupsFromText(cell(cols.group));
+      const groups = rowGroups.length ? rowGroups : fileGroups;
+      const storeId = code || `STORE-${name.replace(/\s+/g, '')}`;
+
+      const accounts: Record<string, string> = {};
+      if (code) groups.forEach((g) => (accounts[g] = code));
+
+      result.push({
+        id: storeId,
+        code: storeId,
+        name: name || storeId,
+        district: [cell(cols.subDistrict), cell(cols.district), cell(cols.province)]
+          .filter(Boolean)
+          .join(' • '),
+        lat: parseFloat(cell(cols.lat)) || DEFAULT_LAT,
+        lng: parseFloat(cell(cols.lng)) || DEFAULT_LNG,
+        groups: [...groups],
+        account_codes: accounts,
+      });
+    }
+
+    if (result.length) return result;
   }
-  return results;
+
+  return [];
+}
+
+function hasRealGps(s: Store): boolean {
+  return (
+    !!s.lat &&
+    !!s.lng &&
+    !(Math.abs(s.lat - DEFAULT_LAT) < 0.0001 && Math.abs(s.lng - DEFAULT_LNG) < 0.0001)
+  );
+}
+
+// ชื่อสำหรับรวมร้านข้ามกลุ่ม: ตัดเฉพาะคำนำหน้านิติบุคคลและป้ายกลุ่ม (ไม่ตัด เจ๊/เฮีย เพราะอาจเป็นคนละร้าน)
+function storeNameKey(name: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/\((urc|swc|น้ำ|คลังสินค้า|คลัง)\)/g, '')
+    .replace(/หจก\.?|ห้างหุ้นส่วนจำกัด|บจก\.?|บริษัท|จำกัด|^ร้าน/g, '')
+    .replace(/[\s.\-_/()]/g, '');
+}
+
+// พิกัดห่างกันเกินประมาณ 1 กม. หรือพื้นที่ไม่ตรงกัน = ถือว่าคนละร้าน
+function isDifferentPlace(a: Store, b: Store): boolean {
+  if (hasRealGps(a) && hasRealGps(b)) {
+    return Math.abs(a.lat - b.lat) > 0.01 || Math.abs(a.lng - b.lng) > 0.01;
+  }
+  const da = String(a.district || '').replace(/[\s•]/g, '');
+  const db = String(b.district || '').replace(/[\s•]/g, '');
+  return !!da && !!db && !da.includes(db) && !db.includes(da);
+}
+
+// รวมร้านค้า: รหัสตรงกัน = ร้านเดียวกัน, หรือชื่อตรงกันแต่มาจากคนละกลุ่ม = ร้านเดียวกันที่มีหลายกลุ่ม
+export function mergeStoresDeduplicated(existing: Store[], incoming: Store[]) {
+  const merged: Store[] = [...existing];
+  const byCode = new Map<string, number>();
+  const byName = new Map<string, number[]>();
+
+  const index = (s: Store, i: number) => {
+    getStoreCodes(s).forEach((c) => byCode.set(c, i));
+    const key = storeNameKey(s.name);
+    if (!key) return;
+    const list = byName.get(key) || [];
+    if (!list.includes(i)) byName.set(key, [...list, i]);
+  };
+  merged.forEach(index);
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let duplicateInFileCount = 0;
+  const seenInBatch = new Set<string>();
+  const countedUpdates = new Set<number>();
+
+  incoming.forEach((item) => {
+    const codes = getStoreCodes(item);
+    const nameKey = storeNameKey(item.name);
+    if (!codes.length && !nameKey) return;
+
+    const batchKey = `${codes[0] || nameKey}|${getStoreGroups(item).join(',')}`;
+    if (seenInBatch.has(batchKey)) duplicateInFileCount++;
+    seenInBatch.add(batchKey);
+
+    const codeHit = codes.map((c) => byCode.get(c)).find((i) => i !== undefined);
+    let target = codeHit;
+
+    if (target === undefined && nameKey) {
+      const itemGroups = getStoreGroups(item);
+      const sameName = (byName.get(nameKey) || []).filter((i) => {
+        const prev = merged[i];
+        const prevGroups = getStoreGroups(prev);
+        // ไม่มีรหัส: ใช้ชื่ออย่างเดียวได้ / มีรหัสต่างกัน: ต้องเป็นคนละกลุ่มเท่านั้น
+        const groupsOk =
+          !codes.length ||
+          !getStoreCodes(prev).length ||
+          (itemGroups.length > 0 &&
+            prevGroups.length > 0 &&
+            !itemGroups.some((g) => prevGroups.includes(g)));
+        return groupsOk && !isDifferentPlace(prev, item);
+      });
+      // ถ้ามีร้านชื่อเดียวกันหลายร้าน จะไม่เดา
+      if (sameName.length === 1) target = sameName[0];
+    }
+
+    if (target === undefined) {
+      const id = merged.some((s) => s.id === item.id) ? `${item.id}-${merged.length}` : item.id;
+      merged.push({ ...item, id });
+      index(merged[merged.length - 1], merged.length - 1);
+      addedCount++;
+      return;
+    }
+
+    const prev = merged[target];
+    const groups = GROUP_ORDER.filter(
+      (g) => getStoreGroups(prev).includes(g) || getStoreGroups(item).includes(g)
+    );
+    const accounts: Record<string, string> = {
+      ...((prev.account_codes || {}) as Record<string, string>),
+      ...((item.account_codes || {}) as Record<string, string>),
+    };
+    const prevHasCode = !String(prev.code || '').toLowerCase().startsWith('store-') && !!prev.code;
+    const matchedByCode = codeHit !== undefined;
+
+    merged[target] = {
+      ...prev,
+      ...item,
+      id: prev.id, // คง id เดิมไว้ เพราะรายการสั่งซื้ออ้างอิงอยู่
+      code: prevHasCode ? prev.code : item.code,
+      name: matchedByCode ? item.name : prev.name,
+      district: item.district || prev.district,
+      lat: hasRealGps(item) ? item.lat : prev.lat,
+      lng: hasRealGps(item) ? item.lng : prev.lng,
+      groups,
+      account_codes: accounts,
+    };
+    index(merged[target], target);
+
+    if (target < existing.length && !countedUpdates.has(target)) {
+      countedUpdates.add(target);
+      updatedCount++;
+    }
+  });
+
+  return { merged, addedCount, updatedCount, duplicateInFileCount };
 }

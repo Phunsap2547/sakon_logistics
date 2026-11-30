@@ -94,3 +94,14 @@ export interface AllocationOptions {
   safetyVolumePct: number;
   useVolumeLimit: boolean;
 }
+
+export interface Store {
+  id: string;
+  code?: string;
+  name: string;
+  district?: string;
+  lat: number;
+  lng: number;
+  groups?: ProductGroup[];
+  account_codes?: Partial<Record<ProductGroup, string>>;
+}
